@@ -643,6 +643,10 @@ static const struct snd_kcontrol_new cs35l45_sync_controls[] = {
 };
 
 static const struct snd_kcontrol_new cs35l45_controls[] = {
+	SOC_SINGLE_RANGE("ASPRX1 Slot Position", CS35L45_ASP_FRAME_CONTROL5, 0,
+			 0, 63, 0),
+	SOC_SINGLE_RANGE("ASPRX2 Slot Position", CS35L45_ASP_FRAME_CONTROL5, 8,
+			 0, 63, 0),
 	SOC_ENUM_EXT("Amplifier Mode", amplifier_mode_enum,
 		     cs35l45_amplifier_mode_get, cs35l45_amplifier_mode_put),
 	SOC_SINGLE_TLV("Analog PCM Volume", CS35L45_AMP_GAIN,
