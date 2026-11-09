@@ -88,6 +88,7 @@ enum qmpphy_mode {
 	QMPPHY_MODE_USB3DP = 0,
 	QMPPHY_MODE_DP_ONLY,
 	QMPPHY_MODE_USB3_ONLY,
+	QMPPHY_MODE_SAFE,
 	/* USB4 QMPPHY mode refers to both USB4 and TBT3 */
 	QMPPHY_MODE_USB4,
 };
@@ -4176,6 +4177,11 @@ static int qmp_combo_com_init(struct qmp_combo *qmp, bool force)
 	writel(val, com + QPHY_V3_DP_COM_TYPEC_CTRL);
 
 	switch (qmp->qmpphy_mode) {
+	case QMPPHY_MODE_SAFE:
+		/* Keep both high-speed PCS blocks in reset during negotiation. */
+		writel(0, com + QPHY_V3_DP_COM_PHY_MODE_CTRL);
+		break;
+
 	case QMPPHY_MODE_USB3DP:
 		writel(USB3_MODE | DP_MODE, com + QPHY_V3_DP_COM_PHY_MODE_CTRL);
 
@@ -4350,6 +4356,11 @@ static int qmp_combo_usb_power_on(struct phy *phy)
 	unsigned int val;
 	int ret;
 
+	/* Four-lane DP holds USB3 in reset; common clocks still serve USB2. */
+	if (qmp->qmpphy_mode == QMPPHY_MODE_DP_ONLY ||
+	    qmp->qmpphy_mode == QMPPHY_MODE_SAFE)
+		return 0;
+
 	if (qmp->qmpphy_mode == QMPPHY_MODE_USB4) {
 		pcs = qmp->usb4_pcs;
 		serdes = qmp->usb4_serdes;
@@ -4421,6 +4432,10 @@ static int qmp_combo_usb_power_off(struct phy *phy)
 	struct qmp_combo *qmp = phy_get_drvdata(phy);
 	const struct qmp_phy_cfg *cfg = qmp->cfg;
 	void __iomem *pcs = qmp->pcs;
+
+	if (qmp->qmpphy_mode == QMPPHY_MODE_DP_ONLY ||
+	    qmp->qmpphy_mode == QMPPHY_MODE_SAFE)
+		return 0;
 
 	if (qmp->usb4_init_count)
 		pcs = qmp->usb4_pcs;
@@ -4542,6 +4557,8 @@ qmp_combo_reconfig_mode(enum qmpphy_mode mode)
 	case QMPPHY_MODE_USB3_ONLY:
 		return QCOM_QMP_USB_MODE_USB3_ONLY;
 	case QMPPHY_MODE_DP_ONLY:
+	case QMPPHY_MODE_SAFE:
+		/* Keep USB2 on UTMI while USB3 is held in reset. */
 		return QCOM_QMP_USB_MODE_DP_ONLY;
 	case QMPPHY_MODE_USB4:
 		return QCOM_QMP_USB_MODE_USB4;
@@ -5209,7 +5226,11 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
 	if (svid == USB_TYPEC_TBT_SID || (!state->alt && state->mode == TYPEC_MODE_USB4))
 		return 0;
 
-	if (svid == USB_TYPEC_DP_SID) {
+	if (state->mode == TYPEC_STATE_SAFE) {
+		new_mode = QMPPHY_MODE_SAFE;
+	} else if (state->mode == TYPEC_STATE_USB) {
+		new_mode = QMPPHY_MODE_USB3_ONLY;
+	} else if (svid == USB_TYPEC_DP_SID) {
 		switch (state->mode) {
 		/* DP Only */
 		case TYPEC_DP_STATE_C:
