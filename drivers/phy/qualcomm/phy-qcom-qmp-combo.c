@@ -5258,6 +5258,10 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
 	}
 
 	if (qmp->qmpphy_mode != QMPPHY_MODE_USB3_ONLY && qmp->dp_powered_on) {
+		/* Reject changes to an established session before reconfiguring its peer. */
+		if (svid == USB_TYPEC_DP_SID && state->mode == TYPEC_STATE_SAFE &&
+		    state->data)
+			return -EBUSY;
 		dev_dbg(qmp->dev, "typec_mux_set: DP PHY is still in use, delaying switch\n");
 		return 0;
 	}
