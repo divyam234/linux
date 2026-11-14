@@ -54,6 +54,8 @@ int dpu_rm_init(struct drm_device *dev,
 	memset(rm, 0, sizeof(*rm));
 
 	rm->has_legacy_ctls = (cat->mdss_ver->core_major_ver < 5);
+	rm->dsc_pp_same_index = (cat->mdss_ver->core_major_ver == 6 &&
+				 cat->mdss_ver->core_minor_ver == 0);
 
 	/* Interrogate HW catalog and create tracking items for hw blocks */
 	for (i = 0; i < cat->mixer_count; i++) {
@@ -504,8 +506,15 @@ static int _dpu_rm_pingpong_next_index(struct dpu_global_state *global_state,
 	return -ENAVAIL;
 }
 
-static int _dpu_rm_pingpong_dsc_check(int dsc_idx, int pp_idx)
+static int _dpu_rm_pingpong_dsc_check(struct dpu_rm *rm, int dsc_idx, int pp_idx)
 {
+	/*
+	 * On SM8250 (DPU 6.0) a DSC fed from another PINGPONG through the
+	 * DSC_CTL mux gave the command-mode panel no frames after the first one.
+	 */
+	if (rm->dsc_pp_same_index)
+		return dsc_idx == pp_idx ? 0 : -ENAVAIL;
+
 	/*
 	 * DSC with even index must be used with the PINGPONG with even index
 	 * DSC with odd index must be used with the PINGPONG with odd index
@@ -538,9 +547,13 @@ static int _dpu_rm_dsc_alloc(struct dpu_rm *rm,
 		if (pp_idx < 0)
 			return -ENAVAIL;
 
-		ret = _dpu_rm_pingpong_dsc_check(dsc_idx, pp_idx);
-		if (ret)
+		ret = _dpu_rm_pingpong_dsc_check(rm, dsc_idx, pp_idx);
+		if (ret) {
+			/* Leave pp_idx for the DSC of its own index. */
+			if (rm->dsc_pp_same_index)
+				continue;
 			return -ENAVAIL;
+		}
 
 		global_state->dsc_to_crtc_id[dsc_idx] = crtc_id;
 		num_dsc++;
@@ -581,7 +594,7 @@ static int _dpu_rm_dsc_alloc_pair(struct dpu_rm *rm,
 		if (pp_idx < 0)
 			return -ENAVAIL;
 
-		ret = _dpu_rm_pingpong_dsc_check(dsc_idx, pp_idx);
+		ret = _dpu_rm_pingpong_dsc_check(rm, dsc_idx, pp_idx);
 		if (ret) {
 			pp_idx = 0;
 			continue;
@@ -591,7 +604,7 @@ static int _dpu_rm_dsc_alloc_pair(struct dpu_rm *rm,
 		if (pp_idx < 0)
 			return -ENAVAIL;
 
-		ret = _dpu_rm_pingpong_dsc_check(dsc_idx + 1, pp_idx);
+		ret = _dpu_rm_pingpong_dsc_check(rm, dsc_idx + 1, pp_idx);
 		if (ret) {
 			pp_idx = 0;
 			continue;
@@ -626,6 +639,8 @@ static int _dpu_rm_reserve_dsc(struct dpu_rm *rm,
 	 * 2) DSC pair starts from even index, such as index(0,1), (2,3), etc
 	 * 3) even PINGPONG connects to even DSC
 	 * 4) odd PINGPONG connects to odd DSC
+	 *    (on DPU 6.0 only the DSC of the same index, see
+	 *    _dpu_rm_pingpong_dsc_check())
 	 * 5) pair: encoder +--> pp_idx_0 --> dsc_idx_0
 	 *                  +--> pp_idx_1 --> dsc_idx_1
 	 */

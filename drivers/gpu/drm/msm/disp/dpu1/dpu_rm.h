@@ -25,6 +25,7 @@ struct dpu_global_state;
  * @hw_sspp: array of sspp hardware resources
  * @cdm_blk: cdm hardware resource
  * @has_legacy_ctls: DPU uses pre-ACTIVE CTL blocks.
+ * @dsc_pp_same_index: pair DSC blocks only with the PINGPONG of the same index (DPU 6.0).
  */
 struct dpu_rm {
 	struct dpu_hw_blk *pingpong_blks[PINGPONG_MAX - PINGPONG_0];
@@ -39,6 +40,7 @@ struct dpu_rm {
 	struct dpu_hw_sspp *hw_sspp[SSPP_MAX - SSPP_NONE];
 	struct dpu_hw_blk *cdm_blk;
 	bool has_legacy_ctls;
+	bool dsc_pp_same_index;
 };
 
 struct dpu_rm_sspp_requirements {
