@@ -6,6 +6,7 @@
 #include "iris_hfi_gen1.h"
 #include "iris_hfi_gen1_defines.h"
 #include "iris_instance.h"
+#include "iris_platform_common.h"
 #include "iris_vpu_buffer.h"
 
 static u32 iris_hfi_gen1_buf_type_from_driver(enum iris_buffer_type buffer_type)
@@ -280,7 +281,7 @@ static int iris_hfi_gen1_session_continue(struct iris_inst *inst, u32 plane)
 
 static int iris_hfi_gen1_queue_input_buffer(struct iris_inst *inst, struct iris_buffer *buf)
 {
-	struct hfi_session_empty_buffer_compressed_pkt com_ip_pkt;
+	struct hfi_session_empty_buffer_compressed_pkt com_ip_pkt = {};
 	struct hfi_session_empty_buffer_uncompressed_pkt uncom_ip_pkt;
 
 	if (inst->domain == DECODER) {
@@ -324,16 +325,24 @@ static int iris_hfi_gen1_queue_output_buffer(struct iris_inst *inst, struct iris
 {
 	struct hfi_session_fill_buffer_pkt op_pkt;
 
+	if (inst->domain == DECODER && inst->codec == V4L2_PIX_FMT_VP9 &&
+	    inst->core->iris_platform_data == &sm8250_data && !buf->extra_vaddr) {
+		buf->extra_vaddr = dma_alloc_coherent(inst->core->dev, IRIS_VP9_EXTRADATA_SIZE,
+						      &buf->extra_dma, GFP_KERNEL);
+		if (!buf->extra_vaddr)
+			return -ENOMEM;
+	}
+
 	op_pkt.shdr.hdr.size = sizeof(struct hfi_session_fill_buffer_pkt);
 	op_pkt.shdr.hdr.pkt_type = HFI_CMD_SESSION_FILL_BUFFER;
 	op_pkt.shdr.session_id = inst->session_id;
 	op_pkt.output_tag = buf->index;
 	op_pkt.packet_buffer = buf->device_addr;
-	op_pkt.extradata_buffer = 0;
+	op_pkt.extradata_buffer = buf->extra_dma;
 	op_pkt.alloc_len = buf->buffer_size;
 	op_pkt.filled_len = buf->data_size;
 	op_pkt.offset = buf->data_offset;
-	op_pkt.data = 0;
+	op_pkt.data = buf->extra_vaddr ? IRIS_VP9_EXTRADATA_SIZE : 0;
 
 	if (buf->type == BUF_OUTPUT && iris_split_mode_enabled(inst))
 		op_pkt.stream_id = 1;
@@ -610,6 +619,10 @@ iris_hfi_gen1_packet_session_set_property(struct hfi_session_set_property_pkt *p
 	packet->data[0] = ptype;
 
 	switch (ptype) {
+	case HFI_PROPERTY_PARAM_SECURE_SESSION:
+		*(u32 *)prop_data = *(u32 *)pdata;
+		packet->shdr.hdr.size += sizeof(u32);
+		break;
 	case HFI_PROPERTY_PARAM_FRAME_SIZE: {
 		struct hfi_framesize *in = pdata, *fsize = prop_data;
 
@@ -1285,6 +1298,16 @@ static int iris_hfi_gen1_session_set_config_params(struct iris_inst *inst, u32 p
 		config_params = core->iris_firmware_data->dec_input_config_params_default;
 		config_params_size = core->iris_firmware_data->dec_input_config_params_default_size;
 		if (V4L2_TYPE_IS_OUTPUT(plane)) {
+			if (inst->codec == V4L2_PIX_FMT_VP9 &&
+			    core->iris_platform_data == &sm8250_data) {
+				u32 secure = 0;
+
+				/* Declare an ordinary V4L2 session before registering its buffers. */
+				ret = hfi_gen1_set_property(inst, HFI_PROPERTY_PARAM_SECURE_SESSION,
+							    &secure, sizeof(secure));
+				if (ret)
+					return ret;
+			}
 			handler = vdec_prop_type_handle_inp_arr;
 			handler_size = ARRAY_SIZE(vdec_prop_type_handle_inp_arr);
 		} else if (V4L2_TYPE_IS_CAPTURE(plane)) {

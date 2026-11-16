@@ -99,6 +99,13 @@ int iris_vb2_buf_init(struct vb2_buffer *vb2)
 	return 0;
 }
 
+void iris_vb2_buf_cleanup(struct vb2_buffer *vb2)
+{
+	struct iris_inst *inst = vb2_get_drv_priv(vb2->vb2_queue);
+
+	iris_free_output_extradata(inst, to_iris_buffer(to_vb2_v4l2_buffer(vb2)));
+}
+
 int iris_vb2_queue_setup(struct vb2_queue *q,
 			 unsigned int *num_buffers, unsigned int *num_planes,
 			 unsigned int sizes[], struct device *alloc_devs[])

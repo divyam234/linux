@@ -6,7 +6,10 @@
 #ifndef __IRIS_BUFFER_H__
 #define __IRIS_BUFFER_H__
 
+#include <linux/sizes.h>
 #include <media/videobuf2-v4l2.h>
+
+#define IRIS_VP9_EXTRADATA_SIZE SZ_16K
 
 struct iris_inst;
 
@@ -78,6 +81,8 @@ enum iris_buffer_attributes {
  * @data_size: data size in bytes
  * @device_addr: device address of the buffer
  * @kvaddr: kernel virtual address of the buffer
+ * @extra_vaddr: optional output extradata allocation for Gen1 VP9
+ * @extra_dma: firmware address of the output extradata
  * @dma_attrs: dma attributes
  * @flags: buffer flags. It is represented as bit masks.
  * @timestamp: timestamp of the buffer in nano seconds (ns)
@@ -95,6 +100,8 @@ struct iris_buffer {
 	size_t				data_size;
 	dma_addr_t			device_addr;
 	void				*kvaddr;
+	void				*extra_vaddr;
+	dma_addr_t			extra_dma;
 	unsigned long			dma_attrs;
 	u32				flags; /* V4L2_BUF_FLAG_* */
 	u64				timestamp;
@@ -112,6 +119,7 @@ void iris_get_internal_buffers(struct iris_inst *inst, u32 plane);
 int iris_create_internal_buffers(struct iris_inst *inst, u32 plane);
 int iris_queue_internal_buffers(struct iris_inst *inst, u32 plane);
 int iris_queue_internal_deferred_buffers(struct iris_inst *inst, enum iris_buffer_type buffer_type);
+void iris_free_output_extradata(struct iris_inst *inst, struct iris_buffer *buf);
 void iris_destroy_internal_buffer(struct iris_inst *inst, struct iris_buffer *buffer);
 int iris_destroy_all_internal_buffers(struct iris_inst *inst, u32 plane);
 int iris_destroy_dequeued_internal_buffers(struct iris_inst *inst, u32 plane);
