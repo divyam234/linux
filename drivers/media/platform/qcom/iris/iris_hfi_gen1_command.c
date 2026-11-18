@@ -933,8 +933,18 @@ static int iris_hfi_gen1_set_dec_resolution(struct iris_inst *inst, u32 plane)
 
 	if (!iris_drc_pending(inst) && !(inst->sub_state & IRIS_INST_SUB_FIRST_IPSC)) {
 		fs.buffer_type = HFI_BUFFER_INPUT;
-		fs.width = inst->fmt_src->fmt.pix_mp.width;
-		fs.height = inst->fmt_src->fmt.pix_mp.height;
+		if (inst->domain == ENCODER) {
+			/*
+			 * The aligned buffer layout goes to the firmware as the
+			 * plane stride and height; the frame size is the visible
+			 * (crop) size, or the firmware scales the padding in.
+			 */
+			fs.width = inst->crop.width;
+			fs.height = inst->crop.height;
+		} else {
+			fs.width = inst->fmt_src->fmt.pix_mp.width;
+			fs.height = inst->fmt_src->fmt.pix_mp.height;
+		}
 
 		ret = hfi_gen1_set_property(inst, ptype, &fs, sizeof(fs));
 		if (ret)
