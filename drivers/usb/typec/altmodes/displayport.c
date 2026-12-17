@@ -232,11 +232,20 @@ static int dp_altmode_status_update(struct dp_altmode *dp)
 				dp->pending_irq_hpd = true;
 		}
 	} else {
+		/* A previous Configure ACK may have failed to apply the muxes. */
+		if (dp->data.conf != dp->applied_conf || dp->pending_hpd) {
+			ret = dp_altmode_notify(dp);
+			if (ret)
+				return ret;
+		}
+		hpd = hpd && configured;
 		drm_connector_dp_oob_status(dp->connector_fwnode,
 					    hpd ? connector_status_connected :
 						  connector_status_disconnected,
 					    (hpd && irq_hpd) ? DRM_CONNECTOR_DP_IRQ_HPD :
 							       DRM_CONNECTOR_NO_EXTRA_STATUS);
+		dp->pending_hpd = false;
+		dp->pending_irq_hpd = false;
 		dp->hpd = hpd;
 		sysfs_notify(&dp->alt->dev.kobj, "displayport", "hpd");
 		if (hpd && irq_hpd) {
@@ -250,6 +259,13 @@ static int dp_altmode_status_update(struct dp_altmode *dp)
 
 static int dp_altmode_configured(struct dp_altmode *dp)
 {
+	int ret;
+
+	/* AUX transactions may start synchronously in the HPD callback. */
+	ret = dp_altmode_notify(dp);
+	if (ret)
+		return ret;
+
 	sysfs_notify(&dp->alt->dev.kobj, "displayport", "configuration");
 	sysfs_notify(&dp->alt->dev.kobj, "displayport", "pin_assignment");
 	/*
@@ -257,22 +273,32 @@ static int dp_altmode_configured(struct dp_altmode *dp)
 	 * DisplayPort driver that it is connected, then we wait until
 	 * configuration is complete to signal HPD.
 	 */
-	if (dp->pending_hpd) {
+	if (!DP_CONF_GET_PIN_ASSIGN(dp->data.conf)) {
+		if (dp->hpd)
+			drm_connector_dp_oob_status(dp->connector_fwnode,
+						    connector_status_disconnected,
+						    DRM_CONNECTOR_NO_EXTRA_STATUS);
+		dp->hpd = false;
+		dp->pending_hpd = false;
+		dp->pending_irq_hpd = false;
+		sysfs_notify(&dp->alt->dev.kobj, "displayport", "hpd");
+	} else if (dp->pending_hpd) {
 		drm_connector_dp_oob_status(dp->connector_fwnode,
-					    connector_status_connected,
-						dp->pending_irq_hpd ?
+					    dp->hpd ? connector_status_connected :
+						      connector_status_disconnected,
+					    (dp->hpd && dp->pending_irq_hpd) ?
 						DRM_CONNECTOR_DP_IRQ_HPD :
 						DRM_CONNECTOR_NO_EXTRA_STATUS);
 		sysfs_notify(&dp->alt->dev.kobj, "displayport", "hpd");
 		dp->pending_hpd = false;
-		if (dp->pending_irq_hpd) {
+		if (dp->hpd && dp->pending_irq_hpd) {
 			dp->irq_hpd_count++;
 			sysfs_notify(&dp->alt->dev.kobj, "displayport", "irq_hpd");
-			dp->pending_irq_hpd = false;
 		}
+		dp->pending_irq_hpd = false;
 	}
 
-	return dp_altmode_notify(dp);
+	return 0;
 }
 
 static int dp_altmode_configure_vdm(struct dp_altmode *dp, u32 conf)
