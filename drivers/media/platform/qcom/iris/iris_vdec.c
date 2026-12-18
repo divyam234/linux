@@ -465,9 +465,14 @@ int iris_vdec_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf)
 		delta_ns = cur_buf_ns - inst->last_buf_ns;
 
 		if (delta_ns >= NSEC_PER_SEC) {
-			inst->frame_rate = clamp_t(u32, inst->frame_counter, DEFAULT_FPS,
-						   MAXIMUM_FPS);
+			if (delta_ns >= 2 * NSEC_PER_SEC || inst->frame_counter < DEFAULT_FPS)
+				inst->frame_rate = MAXIMUM_FPS;
+			else
+				inst->frame_rate = clamp_t(u32, inst->frame_counter, DEFAULT_FPS,
+							   MAXIMUM_FPS);
 			inst->frame_counter = 0;
+		} else if (inst->frame_counter > 20 && delta_ns <= NSEC_PER_SEC / 4) {
+			inst->frame_rate = MAXIMUM_FPS;
 		}
 	}
 
