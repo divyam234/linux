@@ -15,6 +15,7 @@
 #include <linux/of_address.h>
 #include <linux/of_graph.h>
 #include <linux/phy/phy.h>
+#include <linux/phy/phy-qcom-qmp.h>
 #include <linux/platform_device.h>
 #include <linux/regulator/consumer.h>
 #include <linux/reset.h>
@@ -2625,6 +2626,9 @@ struct qmp_combo {
 	struct regulator_bulk_data *vregs;
 
 	struct mutex phy_mutex;
+	struct mutex reconfig_lock;
+	const struct qcom_qmp_usb_reconfig_ops *usb_reconfig_ops;
+	void *usb_reconfig_data;
 	int init_count;
 	enum qmpphy_mode qmpphy_mode;
 
@@ -4497,6 +4501,78 @@ static int qmp_combo_usb_exit(struct phy *phy)
 	return 0;
 }
 
+static const struct phy_ops qmp_combo_usb_phy_ops;
+
+int qcom_qmp_usb_reconfig_register(struct phy *phy,
+		const struct qcom_qmp_usb_reconfig_ops *ops, void *data)
+{
+	struct qmp_combo *qmp;
+
+	if (!phy || phy->ops != &qmp_combo_usb_phy_ops)
+		return -EOPNOTSUPP;
+	if (!ops || !ops->prepare || !ops->complete)
+		return -EINVAL;
+
+	qmp = phy_get_drvdata(phy);
+	guard(mutex)(&qmp->reconfig_lock);
+	if (qmp->usb_reconfig_ops)
+		return -EBUSY;
+
+	qmp->usb_reconfig_data = data;
+	qmp->usb_reconfig_ops = ops;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(qcom_qmp_usb_reconfig_register);
+
+void qcom_qmp_usb_reconfig_unregister(struct phy *phy, void *data)
+{
+	struct qmp_combo *qmp;
+
+	if (!phy || phy->ops != &qmp_combo_usb_phy_ops)
+		return;
+
+	qmp = phy_get_drvdata(phy);
+	guard(mutex)(&qmp->reconfig_lock);
+	if (qmp->usb_reconfig_data != data)
+		return;
+
+	qmp->usb_reconfig_ops = NULL;
+	qmp->usb_reconfig_data = NULL;
+}
+EXPORT_SYMBOL_GPL(qcom_qmp_usb_reconfig_unregister);
+
+static enum qcom_qmp_usb_mode
+qmp_combo_reconfig_mode(enum qmpphy_mode mode)
+{
+	switch (mode) {
+	case QMPPHY_MODE_USB3_ONLY:
+		return QCOM_QMP_USB_MODE_USB3_ONLY;
+	case QMPPHY_MODE_DP_ONLY:
+		return QCOM_QMP_USB_MODE_DP_ONLY;
+	case QMPPHY_MODE_USB4:
+		return QCOM_QMP_USB_MODE_USB4;
+	default:
+		return QCOM_QMP_USB_MODE_USB3DP;
+	}
+}
+
+static void qmp_combo_reconfig_notify(struct qmp_combo *qmp,
+				      enum qmpphy_mode mode, bool prepare)
+{
+	enum qcom_qmp_usb_mode reconfig_mode = qmp_combo_reconfig_mode(mode);
+
+	guard(mutex)(&qmp->reconfig_lock);
+	if (!qmp->usb_reconfig_ops)
+		return;
+
+	if (prepare)
+		qmp->usb_reconfig_ops->prepare(qmp->usb_reconfig_data,
+					       reconfig_mode);
+	else
+		qmp->usb_reconfig_ops->complete(qmp->usb_reconfig_data,
+						reconfig_mode);
+}
+
 static int qmp_combo_usb_set_mode(struct phy *phy, enum phy_mode mode, int submode)
 {
 	struct qmp_combo *qmp = phy_get_drvdata(phy);
@@ -4510,6 +4586,8 @@ static int qmp_combo_reconfigure_phy(struct qmp_combo *qmp, enum qmpphy_mode new
 {
 	dev_dbg(qmp->dev, "qmp_combo_reconfigure_phy: switching from qmpphy mode %d to %d\n",
 		qmp->qmpphy_mode, new_mode);
+
+	qmp_combo_reconfig_notify(qmp, new_mode, true);
 
 	if (qmp->usb_init_count || qmp->usb4_init_count)
 		qmp_combo_usb_power_off(qmp->usb_phy);
@@ -4532,6 +4610,7 @@ static int qmp_combo_reconfigure_phy(struct qmp_combo *qmp, enum qmpphy_mode new
 	    qmp->dp_init_count)
 		qmp->cfg->dp_aux_init(qmp);
 
+	qmp_combo_reconfig_notify(qmp, new_mode, false);
 	return 0;
 }
 
@@ -5520,6 +5599,7 @@ static int qmp_combo_probe(struct platform_device *pdev)
 		return -EINVAL;
 
 	mutex_init(&qmp->phy_mutex);
+	mutex_init(&qmp->reconfig_lock);
 
 	ret = qmp_combo_reset_init(qmp);
 	if (ret)
