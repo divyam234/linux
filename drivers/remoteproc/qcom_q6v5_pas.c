@@ -946,6 +946,12 @@ static int qcom_pas_probe(struct platform_device *pdev)
 
 	rproc->has_iommu = of_property_present(pdev->dev.of_node, "iommus");
 	rproc->auto_boot = desc->auto_boot;
+	/* Lemonades mounts its stock DSP firmware from userspace. */
+	if (of_machine_is_compatible("oneplus,lemonades") &&
+	    (of_device_is_compatible(pdev->dev.of_node, "qcom,sm8250-adsp-pas") ||
+	     of_device_is_compatible(pdev->dev.of_node, "qcom,sm8250-cdsp-pas") ||
+	     of_device_is_compatible(pdev->dev.of_node, "qcom,sm8250-slpi-pas")))
+		rproc->auto_boot = false;
 	rproc_coredump_set_elf_info(rproc, ELFCLASS32, EM_NONE);
 
 	pas = rproc->priv;
