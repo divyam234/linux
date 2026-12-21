@@ -302,4 +302,13 @@
 
 &pm8150b_typec {
 	vdd-vbus-supply = <&pm8150b_vbus>;
+
+	connector {
+		op-sink-microwatt = <18000000>;
+		sink-pdos = <PDO_FIXED(5000, 3000,
+				     PDO_FIXED_DUAL_ROLE |
+				     PDO_FIXED_USB_COMM |
+				     PDO_FIXED_DATA_SWAP)>,
+			    <PDO_FIXED(9000, 3000, 0)>;
+	};
 };
