@@ -27,6 +27,7 @@
 #include <linux/mutex.h>
 #include <linux/msi.h>
 #include <linux/of_iommu.h>
+#include <linux/of.h>
 #include <linux/pci.h>
 #include <linux/pci-p2pdma.h>
 #include <linux/scatterlist.h>
@@ -799,7 +800,13 @@ static dma_addr_t iommu_dma_alloc_iova(struct iommu_domain *domain,
 		dev_notice(dev, "Using %d-bit DMA addresses\n", bits_per(dma_limit));
 	}
 
-	iova = alloc_iova_fast(iovad, iova_len, dma_limit >> shift, true);
+	/* SM8250 Iris has a limited firmware IOVA aperture and large scratch buffers. */
+	if (shift <= 9 + PAGE_SHIFT &&
+	    of_device_is_compatible(dev->of_node, "qcom,sm8250-venus"))
+		iova = alloc_iova_fast_limit(iovad, iova_len, dma_limit >> shift,
+					    true, 9 + PAGE_SHIFT - shift);
+	else
+		iova = alloc_iova_fast(iovad, iova_len, dma_limit >> shift, true);
 done:
 	return (dma_addr_t)iova << shift;
 }

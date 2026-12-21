@@ -163,7 +163,7 @@ iova_insert_rbtree(struct rb_root *root, struct iova *iova,
 
 static int __alloc_and_insert_iova_range(struct iova_domain *iovad,
 		unsigned long size, unsigned long limit_pfn,
-			struct iova *new, bool size_aligned)
+			struct iova *new, bool size_aligned, unsigned int max_shift)
 {
 	struct rb_node *curr, *prev;
 	struct iova *curr_iova;
@@ -173,7 +173,7 @@ static int __alloc_and_insert_iova_range(struct iova_domain *iovad,
 	unsigned long high_pfn = limit_pfn, low_pfn = iovad->start_pfn;
 
 	if (size_aligned)
-		align_mask <<= fls_long(size - 1);
+		align_mask <<= min_t(unsigned int, fls_long(size - 1), max_shift);
 
 	/* Walk the tree backwards */
 	spin_lock_irqsave(&iovad->iova_rbtree_lock, flags);
@@ -248,10 +248,9 @@ static void free_iova_mem(struct iova *iova)
  * flag is set then the allocated address iova->pfn_lo will be naturally
  * aligned on roundup_power_of_two(size).
  */
-struct iova *
-alloc_iova(struct iova_domain *iovad, unsigned long size,
-	unsigned long limit_pfn,
-	bool size_aligned)
+static struct iova *
+alloc_iova_aligned(struct iova_domain *iovad, unsigned long size,
+	unsigned long limit_pfn, bool size_aligned, unsigned int max_shift)
 {
 	struct iova *new_iova;
 	int ret;
@@ -261,7 +260,7 @@ alloc_iova(struct iova_domain *iovad, unsigned long size,
 		return NULL;
 
 	ret = __alloc_and_insert_iova_range(iovad, size, limit_pfn + 1,
-			new_iova, size_aligned);
+			new_iova, size_aligned, max_shift);
 
 	if (ret) {
 		free_iova_mem(new_iova);
@@ -269,6 +268,11 @@ alloc_iova(struct iova_domain *iovad, unsigned long size,
 	}
 
 	return new_iova;
+}
+struct iova *alloc_iova(struct iova_domain *iovad, unsigned long size,
+			unsigned long limit_pfn, bool size_aligned)
+{
+	return alloc_iova_aligned(iovad, size, limit_pfn, size_aligned, BITS_PER_LONG - 1);
 }
 EXPORT_SYMBOL_GPL(alloc_iova);
 
@@ -374,8 +378,8 @@ EXPORT_SYMBOL_GPL(free_iova);
  * fails too and the flush_rcache flag is set then the rcache will be flushed.
 */
 unsigned long
-alloc_iova_fast(struct iova_domain *iovad, unsigned long size,
-		unsigned long limit_pfn, bool flush_rcache)
+alloc_iova_fast_limit(struct iova_domain *iovad, unsigned long size,
+		unsigned long limit_pfn, bool flush_rcache, unsigned int max_shift)
 {
 	unsigned long iova_pfn;
 	struct iova *new_iova;
@@ -394,7 +398,8 @@ alloc_iova_fast(struct iova_domain *iovad, unsigned long size,
 		return iova_pfn;
 
 retry:
-	new_iova = alloc_iova(iovad, size, limit_pfn, true);
+	new_iova = alloc_iova_aligned(iovad, size, limit_pfn, true,
+				     max_t(unsigned int, max_shift, IOVA_RANGE_CACHE_MAX_SIZE - 1));
 	if (!new_iova) {
 		unsigned int cpu;
 
@@ -410,6 +415,13 @@ retry:
 	}
 
 	return new_iova->pfn_lo;
+}
+EXPORT_SYMBOL_GPL(alloc_iova_fast_limit);
+
+unsigned long alloc_iova_fast(struct iova_domain *iovad, unsigned long size,
+			      unsigned long limit_pfn, bool flush_rcache)
+{
+	return alloc_iova_fast_limit(iovad, size, limit_pfn, flush_rcache, BITS_PER_LONG - 1);
 }
 EXPORT_SYMBOL_GPL(alloc_iova_fast);
 
