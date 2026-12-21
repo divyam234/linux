@@ -14,6 +14,7 @@
 #include <linux/interconnect.h>
 #include <linux/platform_device.h>
 #include <linux/phy/phy.h>
+#include <linux/phy/phy-qcom-qmp.h>
 #include <linux/usb/of.h>
 #include <linux/reset.h>
 #include <linux/iopoll.h>
@@ -81,6 +82,11 @@ struct dwc3_qcom {
 	enum usb_dr_mode	mode;
 	bool			is_suspended;
 	bool			pm_suspended;
+	bool			ignore_pipe_clk;
+	bool			dp_only;
+	bool			utmi_pipe_clk;
+	struct mutex		pipe_clk_lock;
+	struct phy		*reconfig_phy;
 	struct icc_path		*icc_path_ddr;
 	struct icc_path		*icc_path_apps;
 
@@ -419,7 +425,7 @@ static irqreturn_t qcom_dwc3_resume_irq(int irq, void *data)
 	return IRQ_HANDLED;
 }
 
-static void dwc3_qcom_select_utmi_clk(struct dwc3_qcom *qcom)
+static void dwc3_qcom_select_utmi_clk(struct dwc3_qcom *qcom, bool utmi)
 {
 	/* Configure dwc3 to use UTMI clock as PIPE clock not present */
 	dwc3_qcom_setbits(qcom->qscratch_base, QSCRATCH_GENERAL_CFG,
@@ -427,13 +433,26 @@ static void dwc3_qcom_select_utmi_clk(struct dwc3_qcom *qcom)
 
 	usleep_range(100, 1000);
 
-	dwc3_qcom_setbits(qcom->qscratch_base, QSCRATCH_GENERAL_CFG,
-			  PIPE_UTMI_CLK_SEL | PIPE3_PHYSTATUS_SW);
+	if (utmi)
+		dwc3_qcom_setbits(qcom->qscratch_base, QSCRATCH_GENERAL_CFG,
+				  PIPE_UTMI_CLK_SEL | PIPE3_PHYSTATUS_SW);
+	else
+		dwc3_qcom_clrbits(qcom->qscratch_base, QSCRATCH_GENERAL_CFG,
+				  PIPE_UTMI_CLK_SEL | PIPE3_PHYSTATUS_SW);
 
 	usleep_range(100, 1000);
 
 	dwc3_qcom_clrbits(qcom->qscratch_base, QSCRATCH_GENERAL_CFG,
 			  PIPE_UTMI_CLK_DIS);
+
+	qcom->utmi_pipe_clk = utmi;
+}
+
+/* pipe_clk_lock held, controller not system-suspended. */
+static void dwc3_qcom_apply_pipe_clk(struct dwc3_qcom *qcom)
+{
+	if (!qcom->ignore_pipe_clk && qcom->dp_only != qcom->utmi_pipe_clk)
+		dwc3_qcom_select_utmi_clk(qcom, qcom->dp_only);
 }
 
 static int dwc3_qcom_request_irq(struct dwc3_qcom *qcom, int irq,
@@ -607,6 +626,66 @@ static struct dwc3_glue_ops dwc3_qcom_glue_ops = {
 	.pre_run_stop	= dwc3_qcom_run_stop_notifier,
 };
 
+/*
+ * QMP combo PHY lane reconfiguration notification. Runs with the PHY's
+ * phy_mutex held, so only QSCRATCH/core register writes are done here;
+ * no PHY init/exit or runtime-PM resume (which could re-enter the PHY).
+ * State recorded while system-suspended is applied on resume.
+ */
+static void dwc3_qcom_phy_reconfig_prepare(void *data,
+					   enum qcom_qmp_usb_mode mode)
+{
+	struct dwc3_qcom *qcom = data;
+
+	guard(mutex)(&qcom->pipe_clk_lock);
+	if (qcom->ignore_pipe_clk || qcom->pm_suspended)
+		return;
+
+	dwc3_enable_susphy(&qcom->dwc, false);
+	if (!qcom->utmi_pipe_clk)
+		dwc3_qcom_select_utmi_clk(qcom, true);
+}
+
+static void dwc3_qcom_phy_reconfig_complete(void *data,
+					    enum qcom_qmp_usb_mode mode)
+{
+	struct dwc3_qcom *qcom = data;
+
+	guard(mutex)(&qcom->pipe_clk_lock);
+	qcom->dp_only = mode == QCOM_QMP_USB_MODE_DP_ONLY;
+	if (qcom->ignore_pipe_clk || qcom->pm_suspended)
+		return;
+
+	dwc3_qcom_apply_pipe_clk(qcom);
+	dwc3_enable_susphy(&qcom->dwc, true);
+}
+
+static const struct qcom_qmp_usb_reconfig_ops dwc3_qcom_reconfig_ops = {
+	.prepare = dwc3_qcom_phy_reconfig_prepare,
+	.complete = dwc3_qcom_phy_reconfig_complete,
+};
+
+static int dwc3_qcom_phy_reconfig_register(struct dwc3_qcom *qcom)
+{
+	struct phy *phy;
+	int ret;
+
+	if (qcom->dwc.num_usb3_ports < 1)
+		return 0;
+
+	phy = qcom->dwc.usb3_generic_phy[0];
+	if (!phy)
+		return 0;
+
+	ret = qcom_qmp_usb_reconfig_register(phy, &dwc3_qcom_reconfig_ops, qcom);
+	if (ret == -EOPNOTSUPP)
+		return 0;
+	if (!ret)
+		qcom->reconfig_phy = phy;
+
+	return ret;
+}
+
 static int dwc3_qcom_probe(struct platform_device *pdev)
 {
 	struct dwc3_probe_data	probe_data = {};
@@ -615,7 +694,6 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	struct resource		res;
 	struct resource		*r;
 	int			ret;
-	bool			ignore_pipe_clk;
 	bool			wakeup_source;
 
 	qcom = devm_kzalloc_obj(&pdev->dev, *qcom);
@@ -623,6 +701,7 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	qcom->dev = &pdev->dev;
+	mutex_init(&qcom->pipe_clk_lock);
 
 	qcom->resets = devm_reset_control_array_get_optional_exclusive(dev);
 	if (IS_ERR(qcom->resets)) {
@@ -678,10 +757,10 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 	 * Disable pipe_clk requirement if specified. Used when dwc3
 	 * operates without SSPHY and only HS/FS/LS modes are supported.
 	 */
-	ignore_pipe_clk = device_property_read_bool(dev,
+	qcom->ignore_pipe_clk = device_property_read_bool(dev,
 				"qcom,select-utmi-as-pipe-clk");
-	if (ignore_pipe_clk)
-		dwc3_qcom_select_utmi_clk(qcom);
+	if (qcom->ignore_pipe_clk)
+		dwc3_qcom_select_utmi_clk(qcom, true);
 
 	qcom->mode = usb_get_dr_mode(dev);
 
@@ -711,6 +790,12 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
 		goto clk_disable;
 	}
 
+	ret = dwc3_qcom_phy_reconfig_register(qcom);
+	if (ret) {
+		ret = dev_err_probe(dev, ret, "failed to register PHY notification\n");
+		goto remove_core;
+	}
+
 	ret = dwc3_qcom_interconnect_init(qcom);
 	if (ret)
 		goto remove_core;
@@ -738,6 +823,8 @@ static void dwc3_qcom_remove(struct platform_device *pdev)
 	if (pm_runtime_resume_and_get(qcom->dev) < 0)
 		return;
 
+	if (qcom->reconfig_phy)
+		qcom_qmp_usb_reconfig_unregister(qcom->reconfig_phy, qcom);
 	dwc3_core_remove(&qcom->dwc);
 	clk_bulk_disable_unprepare(qcom->num_clocks, qcom->clks);
 	dwc3_qcom_interconnect_exit(qcom);
@@ -752,17 +839,20 @@ static int dwc3_qcom_pm_suspend(struct device *dev)
 	bool wakeup = device_may_wakeup(dev);
 	int ret;
 
-	ret = dwc3_pm_suspend(&qcom->dwc);
-	if (ret)
-		return ret;
-
-	ret = dwc3_qcom_suspend(qcom, wakeup);
-	if (ret)
-		return ret;
-
+	guard(mutex)(&qcom->pipe_clk_lock);
 	qcom->pm_suspended = true;
 
+	ret = dwc3_pm_suspend(&qcom->dwc);
+	if (ret)
+		goto err;
+	ret = dwc3_qcom_suspend(qcom, wakeup);
+	if (ret)
+		goto err;
+
 	return 0;
+err:
+	qcom->pm_suspended = false;
+	return ret;
 }
 
 static int dwc3_qcom_pm_resume(struct device *dev)
@@ -772,10 +862,14 @@ static int dwc3_qcom_pm_resume(struct device *dev)
 	bool wakeup = device_may_wakeup(dev);
 	int ret;
 
+	guard(mutex)(&qcom->pipe_clk_lock);
+
 	ret = dwc3_qcom_resume(qcom, wakeup);
 	if (ret)
 		return ret;
 
+	/* QSCRATCH loses the clock selection in system suspend. */
+	dwc3_qcom_apply_pipe_clk(qcom);
 	qcom->pm_suspended = false;
 
 	ret = dwc3_pm_resume(&qcom->dwc);
@@ -821,6 +915,9 @@ static int dwc3_qcom_runtime_resume(struct device *dev)
 	ret = dwc3_qcom_resume(qcom, true);
 	if (ret)
 		return ret;
+
+	guard(mutex)(&qcom->pipe_clk_lock);
+	dwc3_qcom_apply_pipe_clk(qcom);
 
 	return dwc3_runtime_resume(&qcom->dwc);
 }
