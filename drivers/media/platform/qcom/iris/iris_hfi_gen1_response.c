@@ -178,6 +178,7 @@ static void iris_hfi_gen1_read_changed_params(struct iris_inst *inst,
 	luma_depth = FIELD_GET(HFI_BIT_DEPTH_LUMA, event.bit_depth);
 	chroma_depth = FIELD_GET(HFI_BIT_DEPTH_CHROMA, event.bit_depth);
 	ten_bit = luma_depth == HFI_BIT_DEPTH_10 || chroma_depth == HFI_BIT_DEPTH_10;
+	inst->fw_caps[BIT_DEPTH].value = ten_bit ? BIT_DEPTH_10 : BIT_DEPTH_8;
 
 	pixmp_ip->width = event.width;
 	pixmp_ip->height = event.height;
