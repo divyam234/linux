@@ -543,7 +543,8 @@ static struct clk_rcg2 disp_cc_mdss_esc1_clk_src = {
 
 static const struct freq_tbl ftbl_disp_cc_mdss_mdp_clk_src[] = {
 	F(19200000, P_BI_TCXO, 1, 0, 0),
-	F(85714286, P_DISP_CC_PLL1_OUT_MAIN, 7, 0, 0),
+	/* Truncate 600 MHz / 7 to avoid rounding PLL1 above 600 MHz. */
+	F(85714285, P_DISP_CC_PLL1_OUT_MAIN, 7, 0, 0),
 	F(100000000, P_DISP_CC_PLL1_OUT_MAIN, 6, 0, 0),
 	F(150000000, P_DISP_CC_PLL1_OUT_MAIN, 4, 0, 0),
 	F(200000000, P_DISP_CC_PLL1_OUT_MAIN, 3, 0, 0),
