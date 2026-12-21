@@ -338,14 +338,13 @@ static void dpu_encoder_phys_vid_vblank_irq(void *arg)
 	struct dpu_hw_ctl *hw_ctl;
 	unsigned long lock_flags;
 	u32 flush_register = 0;
+	bool flush_done = false;
 
 	hw_ctl = phys_enc->hw_ctl;
 
 	DPU_ATRACE_BEGIN("vblank_irq");
 
 	dpu_encoder_vblank_callback(phys_enc->parent, phys_enc);
-
-	atomic_read(&phys_enc->pending_kickoff_cnt);
 
 	/*
 	 * only decrement the pending flush count if we've actually flushed
@@ -357,14 +356,16 @@ static void dpu_encoder_phys_vid_vblank_irq(void *arg)
 		flush_register = hw_ctl->ops.get_flush_register(hw_ctl);
 
 	if (!(flush_register & hw_ctl->ops.get_pending_flush(hw_ctl)))
-		atomic_add_unless(&phys_enc->pending_kickoff_cnt, -1, 0);
+		flush_done = atomic_add_unless(&phys_enc->pending_kickoff_cnt, -1, 0);
 	spin_unlock_irqrestore(phys_enc->enc_spinlock, lock_flags);
 
 	/* Signal any waiting atomic commit thread */
 	wake_up_all(&phys_enc->pending_kickoff_wq);
 
-	dpu_encoder_frame_done_callback(phys_enc->parent, phys_enc,
-			DPU_ENCODER_FRAME_EVENT_DONE);
+	/* A delayed vblank may precede acceptance of the current flush. */
+	if (flush_done)
+		dpu_encoder_frame_done_callback(phys_enc->parent, phys_enc,
+				DPU_ENCODER_FRAME_EVENT_DONE);
 
 	DPU_ATRACE_END("vblank_irq");
 }
@@ -571,8 +572,8 @@ static void dpu_encoder_phys_vid_prepare_for_kickoff(
 		DPU_ERROR_VIDENC(phys_enc, "ctl %d reset failure: %d\n",
 				ctl->idx, rc);
 		msm_disp_snapshot_state(drm_enc->dev);
-		dpu_core_irq_unregister_callback(phys_enc->dpu_kms,
-				phys_enc->irq[INTR_IDX_VSYNC]);
+		/* Keep the reference-counted vblank callback for recovery. */
+		phys_enc->enable_state = DPU_ENC_ERR_NEEDS_HW_RESET;
 	}
 }
 

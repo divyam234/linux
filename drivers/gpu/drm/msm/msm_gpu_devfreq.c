@@ -97,17 +97,20 @@ static int msm_devfreq_get_dev_status(struct device *dev,
 	}
 
 	busy_cycles = gpu->funcs->gpu_busy(gpu, &sample_rate);
+	if (!sample_rate || busy_cycles < df->busy_cycles) {
+		/* Rebase after a hardware counter reset, not an unsigned wrap. */
+		df->busy_cycles = busy_cycles;
+		mutex_unlock(&df->lock);
+		status->busy_time = 0;
+		return -EAGAIN;
+	}
 	busy_time = busy_cycles - df->busy_cycles;
 	df->busy_cycles = busy_cycles;
 
 	mutex_unlock(&df->lock);
 
-	busy_time *= USEC_PER_SEC;
-	busy_time = div64_ul(busy_time, sample_rate);
-	if (WARN_ON(busy_time > ~0LU))
-		busy_time = ~0LU;
-
-	status->busy_time = busy_time;
+	busy_time = mul_u64_u64_div_u64(busy_time, USEC_PER_SEC, sample_rate);
+	status->busy_time = min_t(u64, busy_time, status->total_time);
 
 	return 0;
 }

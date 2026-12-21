@@ -1037,6 +1037,19 @@ static int _dpu_crtc_wait_for_frame_done(struct drm_crtc *crtc)
 	return rc;
 }
 
+static void dpu_crtc_begin_frame(struct drm_crtc *crtc)
+{
+	struct dpu_crtc *dpu_crtc = to_dpu_crtc(crtc);
+
+	/* Publish bookkeeping before a flush can generate a completion IRQ. */
+	reinit_completion(&dpu_crtc->frame_done_comp);
+	if (atomic_inc_return(&dpu_crtc->frame_pending) == 1)
+		DRM_DEBUG_ATOMIC("crtc%d first commit\n", crtc->base.id);
+	else
+		DRM_DEBUG_ATOMIC("crtc%d commit\n", crtc->base.id);
+	dpu_crtc->play_count++;
+}
+
 static int dpu_crtc_kickoff_clone_mode(struct drm_crtc *crtc)
 {
 	struct drm_encoder *encoder;
@@ -1066,6 +1079,7 @@ static int dpu_crtc_kickoff_clone_mode(struct drm_crtc *crtc)
 	 * Kickoff real time encoder last as it's the encoder that
 	 * will do the flush
 	 */
+	dpu_crtc_begin_frame(crtc);
 	dpu_encoder_kickoff(wb_encoder);
 	dpu_encoder_kickoff(rt_encoder);
 
@@ -1083,7 +1097,6 @@ static int dpu_crtc_kickoff_clone_mode(struct drm_crtc *crtc)
 void dpu_crtc_commit_kickoff(struct drm_crtc *crtc)
 {
 	struct drm_encoder *encoder;
-	struct dpu_crtc *dpu_crtc = to_dpu_crtc(crtc);
 	struct dpu_kms *dpu_kms = _dpu_crtc_get_kms(crtc);
 	struct dpu_crtc_state *cstate = to_dpu_crtc_state(crtc->state);
 
@@ -1119,22 +1132,13 @@ void dpu_crtc_commit_kickoff(struct drm_crtc *crtc)
 
 		dpu_vbif_clear_errors(dpu_kms);
 
+		dpu_crtc_begin_frame(crtc);
 		drm_for_each_encoder_mask(encoder, crtc->dev,
 				crtc->state->encoder_mask) {
 			dpu_encoder_kickoff(encoder);
 			dpu_encoder_start_frame_done_timer(encoder);
 		}
 	}
-
-	if (atomic_inc_return(&dpu_crtc->frame_pending) == 1) {
-		/* acquire bandwidth and other resources */
-		DRM_DEBUG_ATOMIC("crtc%d first commit\n", crtc->base.id);
-	} else
-		DRM_DEBUG_ATOMIC("crtc%d commit\n", crtc->base.id);
-
-	dpu_crtc->play_count++;
-
-	reinit_completion(&dpu_crtc->frame_done_comp);
 
 end:
 	DPU_ATRACE_END("crtc_commit");
