@@ -1914,6 +1914,18 @@ static int bq27xxx_battery_current_and_status(
 	if (val_status) {
 		if (bq27xxx_battery_is_full(di, flags))
 			val_status->intval = POWER_SUPPLY_STATUS_FULL;
+		/*
+		 * Lemonades can power the system from USB while MP2650
+		 * battery charging is inhibited. The pack current then
+		 * fluctuates by a few mA around zero. Only suppress
+		 * these status transitions while the input is online;
+		 * keep the measured current and larger discharge intact.
+		 */
+		else if (di->chip == BQ28Z610 &&
+			 of_machine_is_compatible("oneplus,lemonades") &&
+			 curr >= -5000 && curr <= 5000 &&
+			 power_supply_am_i_supplied(di->bat) > 0)
+			val_status->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
 		else if (curr > 0)
 			val_status->intval = POWER_SUPPLY_STATUS_CHARGING;
 		else if (curr < 0)

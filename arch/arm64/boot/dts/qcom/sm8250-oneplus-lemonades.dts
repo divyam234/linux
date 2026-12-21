@@ -168,6 +168,7 @@
 		compatible = "ti,bq28z610";
 		reg = <0x55>;
 		monitored-battery = <&battery>;
+		power-supplies = <&pm8150b_typec>;
 	};
 };
 
