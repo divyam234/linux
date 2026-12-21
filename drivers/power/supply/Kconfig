@@ -9,6 +9,15 @@ menuconfig POWER_SUPPLY
 
 if POWER_SUPPLY
 
+config CHARGER_MPS_MP2650
+	tristate "MPS MP2650 buck-boost charger"
+	depends on I2C && GPIOLIB && REGULATOR
+	select REGMAP_I2C
+	help
+	  Support the MP2650 charger and its optional 5 V OTG regulator.
+	  The driver exposes charge thresholds, inhibit and charger status
+	  through the power supply class.
+
 config POWER_SUPPLY_DEBUG
 	bool "Power supply debug"
 	help
